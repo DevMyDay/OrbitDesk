@@ -1,0 +1,17 @@
+/data/
+/build/
+/dist/
+*.sqlite*
+*.db
+*.wav
+*.dll
+*.exe
+*.spec
+*.lock
+*.log
+*.ico
+__pycache__/
+.venv/
+.env*
+*.pyc
+check-result.txt
