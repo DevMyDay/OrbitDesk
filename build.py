@@ -12,20 +12,22 @@ work = base / "build"
 work.mkdir(exist_ok=True)
 rev = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84"
 if not Path("tinyasr.dll").is_file():
-    native = work / "native"
-    if not native.exists():
-        subprocess.run(
-            [
-                "git",
-                "clone",
-                "--filter=blob:none",
-                "--no-checkout",
-                "https://github.com/dkaraush/tinyasr.git",
-                str(native),
-            ],
-            check=True,
-        )
-    subprocess.run(["git", "checkout", rev, "--", "src", "Cargo.toml", "LICENSE"], cwd=native, check=True)
+    # Fetch the pinned tree in one request. The largest source is below 300 KiB.
+    # A blobless clone otherwise needs a separate remote fetch for each file.
+    native = work / ("tinyasr-" + rev[:12])
+    native.mkdir(exist_ok=True)
+    subprocess.run(["git", "init", "--quiet"], cwd=native, check=True)
+    subprocess.run(
+        [
+            "git", "fetch", "--depth=1", "--filter=blob:limit=512k",
+            "https://github.com/dkaraush/tinyasr.git", rev,
+        ],
+        cwd=native, check=True,
+    )
+    subprocess.run(
+        ["git", "-c", "core.autocrlf=false", "checkout", rev, "--", "src", "Cargo.toml", "LICENSE"],
+        cwd=native, check=True,
+    )
     env = dict(
         os.environ,
         RUSTFLAGS=f"--remap-path-prefix={native}=./ --remap-path-prefix={Path.home()}=./ -C strip=symbols",
