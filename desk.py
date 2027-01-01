@@ -755,13 +755,23 @@ class Desk(Presence, QWidget, Utilities, Dialogs):
 
 def main():
     import ctypes
+    import updater
+
+    if getattr(sys, "frozen", False):
+        if "--finish-update" in sys.argv:
+            return updater.finish(sys.argv[1:])
+        if "--cleanup-update" in sys.argv:
+            updater.cleanup(sys.argv[1:])
 
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("OrbitDesk.Desktop.Personal")
     app = QApplication(sys.argv)
     app.setApplicationName("Орбита")
     app.setQuitOnLastWindowClosed(False)
     app.setStyle("Fusion")
-    app.setStyleSheet(style)
+    from panels import EXTRA
+
+    app.setStyleSheet(style + EXTRA)
+    app.setWindowIcon(icon("orbit", size=128))
     app.edges = NativeEdges(app)
     app.hover = motion.Hover(app)
     app.installEventFilter(app.edges)
@@ -782,6 +792,12 @@ def main():
             QMessageBox.information(None, "Орбита", "Приложение уже работает. Используйте значок в трее.")
             return 0
     db = open_db(":memory:" if check else str(data / "orbit.sqlite"))
+    if not check:
+        from info import terms
+
+        if not terms(db):
+            db.close()
+            return 0
     window = Desk(db, check)
     window.data = data
     window.start()
@@ -789,8 +805,10 @@ def main():
         from selftest import verify
 
         QTimer.singleShot(500, lambda: verify(window, app, root))
-    elif not window.get("welcome"):
-        QTimer.singleShot(420, window.guide)
+    else:
+        if not window.get("welcome"):
+            QTimer.singleShot(420, window.guide)
+        updater.start(window)
     return app.exec()
 
 

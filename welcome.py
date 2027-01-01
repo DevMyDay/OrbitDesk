@@ -3,7 +3,7 @@ from PySide6.QtWidgets import *
 from PySide6.QtCore import Qt
 from panels import Panel
 from preferences import label, button, row
-from materials import picker
+from materials import picker, Sections, manager
 from catalog import VERSION
 import appearance, voice, jobs, theme
 
@@ -79,7 +79,7 @@ def updates(parent):
 def wizard(w):
     from chords import describe
 
-    d = Panel(w, "Орбита    /    " + VERSION, 575, 398)
+    d = Panel(w, "Орбита    /    " + VERSION, 660, 506)
     l = d.box
     top = row(l)
     logo = label(top, "")
@@ -109,12 +109,28 @@ def wizard(w):
     profiles.currentTextChanged.connect(w.projects.setCurrentText)
 
     def create():
-        w.new_project()
+        w.new_project(False)
         if profiles.findText(w.project) < 0:
             profiles.addItem(w.project)
         profiles.setCurrentText(w.project)
 
     button(a, "Создать профиль", create)
+    sections = page(
+        "Подключите форум",
+        "Вставьте адрес законодательства или правил. Орбита обойдёт страницы и подразделы, соберёт документы и покажет сводку. Можно продолжить без импорта.",
+    )
+    form = Sections(sections)
+    submitted = {}
+
+    def import_sections():
+        batch = form.collect()
+        if batch:
+            manager(w, batch=batch, parent=d)
+            submitted.clear()
+            submitted.update(batch)
+            form.info.setText("История проверки доступна в разделе «Источники и импорт».")
+
+    button(sections, "Импортировать разделы", import_sections, "primary")
     b = page(
         "Оформление",
         "Выберите тему. В настройках можно изменить цвета, логотип, шрифт и анимацию. Для точной прозрачности нажмите на процент вверху.",
@@ -152,34 +168,6 @@ def wizard(w):
     )
     button(e, "Выбрать микрофон", w.devices)
     button(e, "Проверить TinyASR", lambda: model_setup(w, d))
-    f = page(
-        "Поиск по разделам",
-        "Выберите раздел и документ. Голос наследует эту область. Начните запрос со слова «архив» или «законы», чтобы сменить её один раз.",
-    )
-
-    def example():
-        w.switch("law")
-        w.query.setText("статья 1")
-        w.refresh()
-        hint.setText(
-            "Найдено позиций — "
-            + str(len(w.model.ids))
-            + ". Сравните названия документов в результатах за этим окном."
-        )
-
-    button(f, "Попробовать поиск статьи 1", example)
-    button(f, "Посмотреть источники и историю", w.load)
-    g = page(
-        "Во время игры",
-        "Звезда сохраняет материал в избранном. «Кратко» открывает предпросмотр с лимитом чата. Вставлять и отправлять текст нужно самостоятельно.",
-    )
-    button(g, "Открыть избранное", lambda: w.switch("star"))
-    button(g, "Все материалы", lambda: (w.query.clear(), w.switch("all")))
-    h = page(
-        "Инструменты",
-        "Настройте таймеры, чек-листы и шаблоны. Для ИИ выберите локальную модель или явно подтвердите облачный запрос. Ключ необязателен. Крестик скрывает окно, выход доступен в трее.",
-    )
-    button(h, "Изучить инструменты", w.focus_timer)
     buttons = row(l)
     button(buttons, "Пропустить", d.reject, "ghost")
     buttons.addStretch()
@@ -187,6 +175,12 @@ def wizard(w):
     nxt = button(buttons, "Далее", lambda: go(1), "primary")
 
     def go(delta):
+        if delta > 0 and area.currentIndex() == 1 and any(x.text().strip() for _, x in form.rows):
+            current = form.collect()
+            if not current:
+                return
+            if current != submitted:
+                import_sections()
         i = area.currentIndex() + delta
         if i == len(steps):
             d.accept()
@@ -196,9 +190,13 @@ def wizard(w):
         hint.setText(steps[i][1])
         counter.setText(f"{i+1} / {len(steps)}")
         prev.setEnabled(i > 0)
-        nxt.setText("Готово" if i == len(steps) - 1 else "Далее")
+        nxt.setText("Показать кнопки" if i == len(steps) - 1 else "Далее")
 
     go(0)
-    d.exec()
+    finished = d.exec()
     w.save(welcome=1)
     d.deleteLater()
+    if finished:
+        from tour import show_tour
+
+        show_tour(w)

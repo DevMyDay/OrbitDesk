@@ -65,7 +65,7 @@ args = [
     "--windowed",
     "--noupx",
     "--name",
-    "OrbitDesk-1.0.0",
+    "OrbitDesk-1.1.0",
     "--icon",
     "build/orbit.ico",
     "--version-file",

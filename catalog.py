@@ -6,7 +6,7 @@ from datetime import datetime
 
 BASE = Path(__file__).resolve().parent
 REGION = "Region RP · Балтийский (№2)"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 KINDS = {
     "law": "Законодательство",
     "rules": "Правила проекта",

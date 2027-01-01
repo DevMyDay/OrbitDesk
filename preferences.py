@@ -164,9 +164,18 @@ class Preferences(Panel):
         self.motion.toggled.connect(self.animate)
         l.addWidget(self.motion)
         about = row(l)
-        label(about, "ОРБИТА  1.0.0")
-        button(about, "Обучение", lambda: (self.reject(), QTimer.singleShot(300, w.guide)))
+        from catalog import VERSION
+        from info import about as show_info
+        from tour import show_tour
+
+        button(about, "Об Орбите  " + VERSION, lambda: show_info(w, self))
         button(about, "Проверить обновления", lambda: updates(self))
+        about = row(l)
+        button(
+            about, "Показать кнопки", lambda: (self.reject(), QTimer.singleShot(300, lambda: show_tour(w)))
+        )
+        button(about, "Обучение", lambda: (self.reject(), QTimer.singleShot(300, w.guide)))
+
         l.addStretch()
         bottom = row(self.box)
         button(bottom, "Сбросить вид", self.reset, "ghost")

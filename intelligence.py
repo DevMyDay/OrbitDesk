@@ -2,7 +2,7 @@
 
 import json, re, base64, hashlib, urllib.request as web
 from urllib.parse import urlsplit
-from catalog import dump, VERSION
+from catalog import dump
 from library import parse
 
 PROVIDERS = {
@@ -224,8 +224,6 @@ def request(provider, url, model, key, timeout, question="", refs=None):
 
 
 def releases():
-    url = "https://api.github.com/repos/DevMyDay/OrbitDesk/releases/latest"
-    with web.urlopen(web.Request(url, headers={"User-Agent": "OrbitDesk/" + VERSION}), timeout=12) as res:
-        data = json.loads(res.read(500000))
-    exe = next(a for a in data["assets"] if a["name"].lower().endswith(".exe"))
-    return f"Установлено {VERSION}   ·   GitHub {data['tag_name']}\n\n{data['body']}\n\nSHA-256   {exe.get('digest') or 'см. примечания'}\n{data['html_url']}"
+    from updater import describe
+
+    return describe()

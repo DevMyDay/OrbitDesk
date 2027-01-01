@@ -42,7 +42,7 @@ class Dialogs:
         d.exec()
         d.deleteLater()
 
-    def new_project(self):
+    def new_project(self, offer=True):
         name, ok = ask(self, "Новый проект", "Название профиля, до 32 символов", "")
         name = name.strip()
         if not ok:
@@ -58,6 +58,10 @@ class Dialogs:
             self.db.execute("insert into projects values(?)", (name,))
         self.project_list()
         self.projects.setCurrentText(name)
+        if offer:
+            from materials import connect_sections
+
+            connect_sections(self)
 
     def choose_kind(self, l, r=None):
         kind = r["kind"] if r else self.mode if self.mode in KINDS else "note"

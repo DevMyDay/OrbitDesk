@@ -6,7 +6,7 @@ import re, sqlite3
 from panels import Panel
 from preferences import row, label, button
 from catalog import KINDS, source
-import jobs, sources
+import jobs, sources, forum
 
 
 def picker(l, items):
@@ -17,8 +17,84 @@ def picker(l, items):
     return box
 
 
-def manager(w, start=False):
-    d = Panel(w, "Источники   /   " + w.project, 735, 600)
+class SourcePanel(Panel):
+    def reject(self):
+        if not self.x.isEnabled() and hasattr(self, "task"):
+            self.task.set()
+            return
+        super().reject()
+
+
+class Sections:
+    def __init__(self, l):
+        self.rows = []
+        for scope in ("law", "rules", "org"):
+            line = row(l)
+            kind = picker(line, list(KINDS.values())[:3])
+            kind.setCurrentText(KINDS[scope])
+            kind.setFixedWidth(184)
+            link = QLineEdit(placeholderText="https://…  ·  ссылка на раздел")
+            line.addWidget(link, 1)
+            self.rows.append((kind, link))
+        self.info = label(
+            l,
+            "Укажите один или несколько публичных разделов. Выбирайте только официальные материалы без обращений игроков.",
+            "hint",
+        )
+        self.info.setWordWrap(True)
+
+    def collect(self):
+        batch = {}
+        for kind, link in self.rows:
+            value = link.text().strip()
+            if not value:
+                continue
+            try:
+                url = forum.normalized(value)
+                if not url or forum.EXCLUDE.search(url) or forum.TOPICS.search(forum.urlsplit(url).path):
+                    raise ValueError()
+            except ValueError:
+                self.info.setText(
+                    "Нужен адрес публичного раздела форума, без авторизации и ссылок на отдельные темы."
+                )
+                link.setFocus()
+                return None
+            batch[url] = list(KINDS)[kind.currentIndex()]
+        if not batch:
+            self.info.setText("Вставьте ссылку или пропустите этот шаг.")
+            return None
+        return batch
+
+
+def sections(w, parent=None):
+    d = Panel(parent or w, "Разделы форума   /   " + w.project, 660, 350)
+    label(d.box, "Подключите сразу весь раздел вместе с его подразделами и страницами.", "hint").setWordWrap(
+        True
+    )
+    form = Sections(d.box)
+    actions = row(d.box)
+    actions.addStretch()
+    button(actions, "Пропустить", d.reject, "ghost")
+
+    def submit():
+        d.batch = form.collect()
+        if d.batch:
+            d.accept()
+
+    button(actions, "Импортировать", submit, "primary")
+    batch = d.batch if d.exec() else None
+    d.deleteLater()
+    return batch
+
+
+def connect_sections(w, parent=None):
+    batch = sections(w, parent)
+    if batch:
+        manager(w, batch=batch, parent=parent)
+
+
+def manager(w, start=False, batch=None, parent=None):
+    d = SourcePanel(parent or w, "Источники   /   " + w.project, 735, 600)
     l = d.box
     add = row(l)
     kind = picker(add, KINDS.values())
@@ -27,10 +103,20 @@ def manager(w, start=False):
     name = QLineEdit(placeholderText="Название документа")
     add.addWidget(name)
     files = button(add, "Файлы…", lambda: import_files())
+
+    def add_sections():
+        chosen = sections(w, d)
+        if chosen:
+            enroll(chosen)
+
+    multiple = button(add, "Разделы форума…", add_sections)
     web = row(l)
     address = QLineEdit(placeholderText="https://…   ·   тема, документ или каталог")
     web.addWidget(address, 1)
-    directory = QCheckBox("Каталог тем")
+    directory = QCheckBox("Раздел форума")
+    address.textEdited.connect(
+        lambda text: directory.setChecked(bool(forum.SECTIONS.search(text) and not forum.TOPICS.search(text)))
+    )
     web.addWidget(directory)
     urlbutton = button(web, "Добавить", lambda: import_url())
     label(l, "ИСТОЧНИКИ   /   ВЫБЕРИТЕ ДОКУМЕНТ ДЛЯ ПРОСМОТРА ИСТОРИИ")
@@ -92,17 +178,31 @@ def manager(w, start=False):
                 }
             launch(ids)
 
+    def enroll(chosen):
+        with w.db:
+            ids = {
+                source(w.db, w.project, k, KINDS[k] + " · " + url[:100], url, "catalog")
+                for url, k in chosen.items()
+            }
+        launch(ids)
+
     def import_url():
         url = address.text().strip()
-        if not url.startswith(("https://", "http://")) or sources.EXCLUDE.search(url):
+        try:
+            valid = forum.normalized(url)
+        except ValueError:
+            valid = ""
+        if not valid or forum.EXCLUDE.search(url):
             status.setText("Проверьте адрес публичного источника. Жалобы исключены.")
             return
+        if directory.isChecked():
+            url = valid
         if (
             directory.isChecked()
             and QMessageBox.question(
                 d,
                 "Каталог тем",
-                "Добавить доступные ссылки с этой страницы и проверять их при обновлении? Выбирайте только официальные разделы без обращений игроков.",
+                "Добавить доступные темы, включая подразделы и следующие страницы, и проверять их при обновлении? Выбирайте только официальные разделы без обращений игроков.",
             )
             != QMessageBox.Yes
         ):
@@ -129,7 +229,20 @@ def manager(w, start=False):
     cancel.setEnabled(False)
 
     def busy(flag):
-        for widget in (one, allbtn, urlbutton, files, listing, versions, d.x):
+        for widget in (
+            one,
+            allbtn,
+            urlbutton,
+            files,
+            multiple,
+            listing,
+            versions,
+            kind,
+            name,
+            address,
+            directory,
+            d.x,
+        ):
             widget.setEnabled(not flag)
         cancel.setEnabled(flag)
 
@@ -145,33 +258,33 @@ def manager(w, start=False):
             db = sqlite3.connect(path, timeout=10)
             db.row_factory = sqlite3.Row
             try:
-                sources.sync(db, project, ids, emit, stop.is_set)
+                return sources.sync(db, project, ids, emit, stop.is_set)
             finally:
                 db.close()
 
-        def done(_, err):
-            report = preview.toPlainText()
+        def done(result, err):
             busy(False)
+            if w.disposed:
+                return
             w.reload()
             fill(target)
-            preview.setPlainText(report or err or "Нет новых данных")
-            status.setText(
-                err
-                or (
-                    "Проверка отменена"
-                    if d.task.is_set()
-                    else "Проверка завершена. Выберите источник и снимок для просмотра."
-                )
+            status.setText(err or result.summary())
+            preview.setPlainText(
+                err or result.details() or "Нет источников. Добавьте раздел форума или файл."
             )
+            preview.moveCursor(preview.textCursor().MoveOperation.Start)
 
         d.task = jobs.run(d, work, done, preview.appendPlainText)
 
     d.rejected.connect(lambda: getattr(d, "task", None) and d.task.set())
-    if start:
+    if batch:
+        enroll(batch)
+    elif start:
         launch(None)
     d.exec()
     if hasattr(d, "task"):
         d.task.set()
+    d.deleteLater()
 
 
 def citation(r):

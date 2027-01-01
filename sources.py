@@ -1,11 +1,12 @@
 """Read-only downloads, separate parsing and transactional application of successful snapshots."""
 
 import io, re, json, zipfile, ipaddress, socket, hashlib, urllib.request as web
-from urllib.parse import urlsplit, urljoin
+from urllib.parse import urlsplit
+import forum
 from pathlib import Path
 from xml.etree import ElementTree
 from bs4 import BeautifulSoup
-from catalog import source, now, dump, identity, refname, REGION
+from catalog import source, now, dump, identity, refname, BASE, VERSION
 
 LIMIT = 8 * 1024 * 1024
 EXCLUDE = re.compile(
@@ -35,7 +36,7 @@ def fetch(url):
         if not match:
             raise ValueError("Нужна ссылка на Google Документ")
         url = match[0] + "/export?format=txt"
-    req = web.Request(public(url), headers={"User-Agent": "OrbitDesk/1.0 (desktop reference)"})
+    req = web.Request(public(url), headers={"User-Agent": f"OrbitDesk/{VERSION} (desktop reference)"})
     with web.build_opener(Redirect).open(req, timeout=12) as res:
         if res.status != 200:
             raise ValueError("Неполный ответ")
@@ -74,31 +75,15 @@ def extract(data, mime, url, role):
     if soup.select_one('form[action*="captcha"],#challenge-form') or "/login" in url:
         raise ValueError("Страница недоступна")
     if role == "catalog":
-        links = {}
-        for a in soup.select(".structItem-title a[href], main a[href], article a[href], body > a[href]"):
-            link = urljoin(url, a["href"]).split("#")[0]
-            title = a.get_text(" ", strip=True)
-            if (
-                not title
-                or EXCLUDE.search(title + " " + link)
-                or urlsplit(link).netloc != urlsplit(url).netloc
-            ):
-                continue
-            if "/forums/" in url or "/categories/" in url:
-                if "/threads/" not in link or re.search("/(post-|page-|latest|unread)", link):
-                    continue
-            if link != url:
-                links[link] = title[:160]
-        if not links or len(links) > 200:
-            raise ValueError("Нужно от 1 до 200 ссылок на темы")
-        return links
+        links, _ = forum.scan(text, url, "law")
+        return {href: title for kind, href, _, title in links if kind == "topic"}
     post = re.search(r"/post-(\d+)", url)
     if post:
         body = soup.select_one('article[data-content="post-' + post[1] + '"] .bbWrapper')
     elif soup.select_one(".message-body") or "forum.regionrp.com" in url:
         body = soup.select_one("article.message .message-body .bbWrapper")
     else:
-        body = soup.select_one("article,main") or soup.body
+        body = soup.select_one(".postbody .content, .topic-post .cooked, article,main") or soup.body
     if not body or (soup.title and EXCLUDE.search(soup.title.get_text())):
         raise ValueError("Официальный текст не найден")
     for x in body.select(
@@ -213,6 +198,33 @@ def parse_text(text, known=()):
     return seen
 
 
+def enroll(db, project, kind, topics):
+    known = {
+        forum.key(r["url"]): r["id"]
+        for r in db.execute(
+            "select * from sources where project=? and role not in ('file','catalog')", (project,)
+        )
+    }
+    region = {forum.key(d["url"]): d for d in json.loads((BASE / "region.json").read_text("utf8"))["docs"]}
+    for url, info in topics.items():
+        name, scope = (info["name"], info["kind"]) if isinstance(info, dict) else (info, kind)
+        d = region.get(forum.key(url), {})
+        links = [(url, "web", "")]
+        if d:
+            name = d["code"] + " · " + d["title"]
+            links.extend((post, "web", "") for post in d.get("posts", {}).values())
+            if d.get("external"):
+                links.append((d["external"], "external", " · Google Docs"))
+            if d.get("history"):
+                links.append((d["history"], "history", " · Поправка"))
+        for href, role, suffix in links:
+            key = forum.key(href)
+            new = key not in known
+            if new:
+                known[key] = source(db, project, scope, name + suffix, href, role)
+            yield known[key], name + suffix, new
+
+
 def apply(db, src, text):
     row = db.execute("select * from sources where id=?", (src,)).fetchone()
     stamp = now()
@@ -232,11 +244,8 @@ def apply(db, src, text):
         raise ValueError("Текст резко сократился. Сохранён предыдущий снимок")
     with db:
         if role == "catalog":
-            for url, name in json.loads(text).items():
-                if not db.execute(
-                    "select 1 from sources where project=? and url=?", (row["project"], url)
-                ).fetchone():
-                    source(db, row["project"], row["kind"], name, url, "web")
+            for _, name, new in enroll(db, row["project"], row["kind"], json.loads(text)):
+                if new:
                     changes.append("+ " + name)
         elif role == "history":
             changes.append("Изменение редакции · сверьте с основным текстом")
@@ -324,6 +333,16 @@ def apply(db, src, text):
                             "Снимок · " + stamp[:10],
                         ),
                     )
+                    if row["url"].endswith("pravila-gosudarstvennykh-organizatsii.81/") and p == "1.20":
+                        warning = (
+                            "⚠ Расхождение в §1.20 · сверьте основную тему и поправку\n"
+                            + row["url"]
+                            + "post-12532"
+                        )
+                        db.execute(
+                            "update notes set hint=?,body=? where src=? and uid=?",
+                            (warning, warning + "\n\n" + body, src, uid),
+                        )
                     changes.append("+ " + ref)
             for k, r in old.items():
                 if k in blocks or k == "doc" or r["arch"] or "|" not in k or not numbered:
@@ -346,7 +365,9 @@ def apply(db, src, text):
 
 
 def sync(db, project, ids=None, report=lambda s: None, cancel=lambda: False):
+    result = forum.Report()
     done = set()
+    ids = None if ids is None else set(ids)
     while not cancel():
         rows = [
             r
@@ -356,22 +377,65 @@ def sync(db, project, ids=None, report=lambda s: None, cancel=lambda: False):
             if r["id"] not in done and (ids is None or r["id"] in ids)
         ]
         if not rows:
-            return
+            break
         for r in rows:
             if cancel():
-                return
+                break
             src = r["id"]
             done.add(src)
+            name = r["name"]
             try:
-                content = read_source(r)
-                if cancel():
-                    return
-                before = db.execute("select max(id) from sources").fetchone()[0]
-                msg = apply(db, src, content)
-                if ids is not None and r["role"] == "catalog":
-                    ids.update(x[0] for x in db.execute("select id from sources where id>?", (before,)))
+                if r["role"] == "catalog":
+                    errors = len(result.errors)
+                    content = forum.discover(r["url"], r["kind"], fetch, result, cancel, report)
+                    if cancel():
+                        break
+                    partial = len(result.errors) > errors
+                    if not partial:
+                        apply(db, src, content)
+                    with db:
+                        if partial:
+                            db.execute(
+                                "update sources set error=? where id=?",
+                                ("Раздел прочитан частично. Предыдущий снимок сохранён.", src),
+                            )
+                        children = {i for i, _, _ in enroll(db, project, r["kind"], content)}
+                    if ids is not None:
+                        result.duplicates += len(ids & children)
+                        ids.update(children)
+                    msg = f"Найдено тем {len(content)}" + (" · раздел прочитан частично" if partial else "")
+                else:
+                    report("Проверяем  ·  " + name)
+                    content = read_source(r)
+                    if cancel():
+                        break
+                    changes = apply(db, src, content)
+                    if r["role"] in ("history", "external") or "/post-" in r["url"]:
+                        result.related += 1
+                    else:
+                        result.documents += 1
+                    plus, updated, archived = [
+                        sum(x.startswith(prefix) for x in changes.splitlines())
+                        for prefix in ("+ ", "Обновлено ", "Архив ")
+                    ]
+                    result.added += plus
+                    result.changed += updated
+                    result.archived += archived
+                    if changes == "Без изменений":
+                        result.unchanged += 1
+                    msg = (
+                        f"+{plus}   обновлено {updated}   в архив {archived}"
+                        if plus + updated + archived
+                        else changes[:150]
+                    )
+                    if "⚠" in changes:
+                        msg += "   ⚠ Сверьте историю"
+                result.lines.append(name + "  ·  " + msg)
             except Exception as exc:
-                msg = "Ошибка · " + str(exc)[:240]
+                msg = "Ошибка · " + (str(exc) or type(exc).__name__)[:240]
+                result.errors.append(name + "  ·  " + msg)
                 with db:
                     db.execute("update sources set error=? where id=?", (msg, src))
-            report(r["name"] + "  ·  " + msg[:260])
+            report(name + "  ·  " + msg)
+    result.canceled = cancel()
+    return result
